@@ -5,6 +5,16 @@ import XCTest
 final class StatusLineTests: XCTestCase {
     private let eightyMinutes: TimeInterval = 80 * 60
 
+    func testOffHeaderReportsDisabledAndUnreadableSystemSleep() {
+        for (flag, expected) in [(SleepFlagState.on, "Off · System sleep disabled"), (.unknown, "Off · Sleep state unverified"), (.off, "Off")] {
+            let status = StatusLine.header(mode: .off, isStarting: false, isPaused: false, hasWarning: false,
+                power: PowerReading(battery: .none, source: .unknown), showsBattery: false,
+                batteryLimit: nil, thermal: nil, systemSleepFlag: flag)
+            XCTAssertEqual(status.text, expected)
+            XCTAssertFalse(status.healthy)
+        }
+    }
+
     func testHeaderStatusAndHealthyState() {
         let battery = PowerReading(battery: .percent(82), source: .battery)
         func header(_ mode: Mode = .lidClosed, starting: Bool = false, paused: Bool = false,

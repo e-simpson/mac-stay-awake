@@ -53,6 +53,22 @@ public struct ActivityRow: Equatable {
 
     public init(_ entry: ActivityEntry) {
         switch entry.event {
+        case .sleepFlag(let flag):
+            let detail: String
+            switch flag {
+            case .on: detail = String(localized: "Enabled")
+            case .off: detail = String(localized: "Off")
+            case .unknown: detail = String(localized: "Unverified")
+            }
+            self.init(title: String(localized: "Observed system sleep override"), detail: detail, symbol: .setting)
+        case .sleepSession(let session):
+            let detail: String
+            switch session {
+            case .ours: detail = String(localized: "MacStayAwake-owned session")
+            case .foreign: detail = String(localized: "Existing override adopted; preserved on stop")
+            case .noSession: detail = String(localized: "No active helper session")
+            }
+            self.init(title: String(localized: "Helper sleep session"), detail: detail, symbol: .setting)
         case .setting(let event):
             self = Self.settingRow(event)
         case .modeOn(let mode):

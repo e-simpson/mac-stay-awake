@@ -20,12 +20,16 @@ public enum StatusLine {
     /// Header text and whether the active session has no visible safety concerns.
     public static func header(mode: Mode, isStarting: Bool, isPaused: Bool, hasWarning: Bool,
                               power: PowerReading, showsBattery: Bool, batteryLimit: Int?,
-                              thermal: ThermalState?) -> (text: String, healthy: Bool) {
+                              thermal: ThermalState?, systemSleepFlag: SleepFlagState = .off) -> (text: String, healthy: Bool) {
         let detail: String
         if isStarting && mode == .off {
             detail = String(localized: "Starting")
         } else if mode == .off {
-            detail = String(localized: "Off")
+            switch systemSleepFlag {
+            case .off: detail = String(localized: "Off")
+            case .on: detail = String(localized: "Off · System sleep disabled")
+            case .unknown: detail = String(localized: "Off · Sleep state unverified")
+            }
         } else {
             detail = text(mode: mode, isPaused: isPaused, timerRemaining: nil,
                           battery: showsBattery ? power.battery : .none,

@@ -1,5 +1,6 @@
 import AppKit
 import LidAwakeCore
+import LidAwakeShared
 import SwiftUI
 
 @MainActor
@@ -34,11 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         helperClient = HelperClient()
         #if PERSONAL_PREVIEW
+        let readSleepFlag: () -> SleepFlagState = { .off }
         let displayAssertion: PowerAssertion = PreviewPowerAssertion()
         let brightness: DisplayBrightnessControlling = PreviewBrightness()
         let closedLidSettings: ClosedLidSettingsControlling = NoClosedLidSettings()
         let settingEvents: SettingEventFetching = NoSettingEvents()
         #else
+        let readSleepFlag: () -> SleepFlagState = SystemSleepFlag.read
         let displayAssertion: PowerAssertion = DisplaySleepAssertion()
         let brightness: DisplayBrightnessControlling = DisplayBrightness(activityLog: activityLog)
         let closedLidSettings: ClosedLidSettingsControlling = ClosedLidSettings(activityLog: activityLog)
@@ -54,7 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             idleEvents: XPCHelperConnection(),
             settingEvents: settingEvents,
             brightness: brightness,
-            closedLidSettings: closedLidSettings
+            closedLidSettings: closedLidSettings,
+            readSystemSleepFlag: readSleepFlag
         )
         let scheduler = WakeScheduler(
             preferences: WakePreferences(),

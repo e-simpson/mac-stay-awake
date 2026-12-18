@@ -61,9 +61,11 @@ struct ContentView: View {
         .onAppear {
             launchAtLogin.refresh()
             autoLogout.refresh()
+            controller.refreshSystemSleep()
         }
         .onChange(of: isWindowKey) { isKey in
             guard isKey else { return }
+            controller.refreshSystemSleep()
             launchAtLogin.refresh()
             autoLogout.refresh()
         }
@@ -77,6 +79,14 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !messages.isEmpty {
                 messageBlock.padding(.bottom, 8)
+            }
+            if let warning = controller.systemSleepWarning {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(warning).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 11))
+                .padding(.vertical, 6)
             }
             settingsRows
             Divider().padding(.vertical, 4)
@@ -109,7 +119,8 @@ struct ContentView: View {
                 hasWarning: controller.message != nil || helperSetup.prompt != nil,
                 power: power.read(), showsBattery: preferences.batteryLimitEnabled,
                 batteryLimit: preferences.batteryLimitEnabled && preferences.batteryLimitApplies ? preferences.batteryLimitPercent : nil,
-                thermal: preferences.thermalProtectionEnabled ? ProcessInfoThermalState().read() : nil
+                thermal: preferences.thermalProtectionEnabled ? ProcessInfoThermalState().read() : nil,
+                systemSleepFlag: controller.systemSleepFlag ?? .unknown
             )
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {

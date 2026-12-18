@@ -68,10 +68,13 @@ enum WindowSnapshot {
         let isDark: Bool
         var showsAutoLogout = false
         var chargingOnly = false
+        var sleepFlag: SleepFlagState?
         var maxHeight: CGFloat?
         var name: String?
 
         static let all = [
+            Shot(mode: .off, isDark: true, sleepFlag: .on, name: "off-sleep-disabled-dark.png"),
+            Shot(mode: .off, isDark: false, sleepFlag: .unknown, name: "off-sleep-unverified-light.png"),
             Shot(mode: .off, isDark: false),
             Shot(mode: .off, isDark: true),
             Shot(mode: .lidClosed, isDark: false),
@@ -118,7 +121,8 @@ enum WindowSnapshot {
             activity: inert,
             powerSourceMonitor: inert,
             lidMonitor: inert,
-            brightness: SnapshotBrightness()
+            brightness: SnapshotBrightness(),
+            readSystemSleepFlag: { shot.sleepFlag ?? (shot.mode == .lidClosed ? .on : .off) }
         )
         // The display assertion and the helper are inert, so selecting a mode keeps nothing awake.
         Task { try? await controller.select(shot.mode) }

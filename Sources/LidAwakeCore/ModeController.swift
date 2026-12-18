@@ -22,6 +22,19 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
 
     @Published public private(set) var isQuitting = false
 
+    @Published public private(set) var systemSleepFlag: SleepFlagState?
+    private let readSystemSleepFlag: () -> SleepFlagState
+    private var lastSleepSession: SessionOwnership?
+
+    public var systemSleepWarning: String? {
+        guard mode == .off else { return nil }
+        switch systemSleepFlag ?? .unknown {
+        case .on: return String(localized: "System sleep remains disabled. Closing the lid may not put this Mac to sleep.")
+        case .unknown: return String(localized: "The system sleep override could not be verified.")
+        case .off: return nil
+        }
+    }
+
     public let preferences: SafetyPreferences
 
     private let displayAssertion: PowerAssertion
@@ -71,6 +84,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         settingEvents: SettingEventFetching = NoSettingEvents(),
         brightness: DisplayBrightnessControlling,
         closedLidSettings: ClosedLidSettingsControlling = NoClosedLidSettings(),
+        readSystemSleepFlag: @escaping () -> SleepFlagState = SystemSleepFlag.read,
         leaseSeconds: Int = 120,
         renewalSleep: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 30_000_000_000) },
         timerCheckSleep: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 5_000_000_000) },
@@ -91,6 +105,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         self.settingEvents = settingEvents
         self.brightness = brightness
         self.closedLidSettings = closedLidSettings
+        self.readSystemSleepFlag = readSystemSleepFlag
         self.leaseSeconds = leaseSeconds
         self.renewalSleep = renewalSleep
         self.timerCheckSleep = timerCheckSleep
@@ -105,10 +120,12 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
             MainActor.assumeIsolated { self?.lidChanged(closed: closed) }
         }
         timerTask = repeating(timerCheckSleep) { controller in
+            controller.refreshSystemSleep()
             await controller.checkTimer()
             await controller.reconcileBrightness()
         }
         try? syncBrightness(active: false)
+        refreshSystemSleep()
     }
 
     /// Shown under the lock setting when it is on but this macOS cannot lock the screen.
@@ -124,6 +141,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
 
     /// Quit completes only after temporary power and display overrides have recovered.
     public func prepareToQuit() async -> Bool {
+        defer { refreshSystemSleep() }
         isQuitting = true
         do {
             try await select(.off)
@@ -189,7 +207,11 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
             modeStartedAt = now()
         case .lidClosed:
             do {
-                let origin = try await sessions.resetSessionTimer(timerSeconds: seconds)
+                let origin: TimeInterval
+                do {
+                    defer { refreshSystemSleep() }
+                    origin = try await sessions.resetSessionTimer(timerSeconds: seconds)
+                }
                 if stopRequested || isQuitting {
                     await leaveCurrentMode()
                     mode = .off
@@ -302,6 +324,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
                     let safety = preferences.helperSettings
                     do {
                         helperRecoveryNeeded = true
+                        defer { refreshSystemSleep() }
                         try await sessions.startSession(leaseSeconds: leaseSeconds, safety: safety)
                     } catch {
                         if !(await acceptOptionalPowerRecovery(error, safety: safety)) { throw error }
@@ -359,12 +382,15 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         do {
             // A session the helper still holds belongs to an earlier run of the app; its lease would keep
             // the Mac awake for up to two minutes. Without a status the flag is cleared as before.
-            if let status = try? await sessions.sessionStatus(), status.session != .noSession {
+            let status = try? await sessions.sessionStatus()
+            if let status { observeSleepSession(status.session) }
+            if let status, status.session != .noSession {
                 try await endHelperSession()
                 endedSession = true
             } else {
                 helperRecoveryNeeded = true
                 do {
+                    defer { refreshSystemSleep() }
                     try await sessions.clearLeftover()
                 } catch {
                     queueSettingEventRefresh()
@@ -397,6 +423,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         do {
             let safety = preferences.helperSettings
             do {
+                defer { refreshSystemSleep() }
                 try await sessions.renewSession(leaseSeconds: leaseSeconds, safety: safety)
             } catch {
                 if !(await acceptOptionalPowerRecovery(error, safety: safety)) { throw error }
@@ -431,7 +458,9 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
 
     private func acceptOptionalPowerRecovery(_ error: Error, safety: SafetySettings) async -> Bool {
         guard !safety.lowPowerWhenClosed, case HelperError.helper(.powerModeFailed, let detail) = error,
-              let status = try? await sessions.sessionStatus(), status.session != .noSession else { return false }
+              let status = try? await sessions.sessionStatus() else { return false }
+        observeSleepSession(status.session)
+        guard status.session != .noSession else { return false }
         showFailure(detail)
         return true
     }
@@ -512,6 +541,20 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         }
     }
 
+    /// Advisory observation only: never changes power settings or blocks required recovery.
+    public func refreshSystemSleep() {
+        let flag = readSystemSleepFlag()
+        guard systemSleepFlag != flag else { return }
+        systemSleepFlag = flag
+        activityLog.record(.sleepFlag(flag))
+    }
+
+    private func observeSleepSession(_ session: SessionOwnership) {
+        guard lastSleepSession != session else { return }
+        lastSleepSession = session
+        activityLog.record(.sleepSession(session))
+    }
+
     private func brightnessError(_ message: String) -> NSError {
         NSError(domain: HelperConstants.appBundleIdentifier, code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
@@ -548,6 +591,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
     /// Asks the helper whether the session is paused and announces a new pause.
     private func updatePauseState() async {
         guard let status = try? await sessions.sessionStatus(), mode == .lidClosed else { return }
+        observeSleepSession(status.session)
         let wasPaused = isPaused
         isPaused = status.paused
         if isPaused && !wasPaused {
@@ -647,6 +691,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
     }
 
     private func endHelperSession() async throws {
+        defer { refreshSystemSleep() }
         helperRecoveryNeeded = true
         do {
             try await sessions.endSession()
@@ -656,6 +701,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         }
         queueSettingEventRefresh()
         helperRecoveryNeeded = false
+        observeSleepSession(.noSession)
     }
 
     private func leaveCurrentMode() async {

@@ -195,3 +195,25 @@
 "Previous: %@ · Current: %@ · Target: %@" = "Previous: %@ · Current: %@ · Target: %@";
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "The battery is at %lld%%, at or below the %lld%% limit.";
+
+"System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "System sleep remains disabled. Closing the lid may not put this Mac to sleep.";
+
+"The system sleep override could not be verified." = "The system sleep override could not be verified.";
+
+"Off · System sleep disabled" = "Off · System sleep disabled";
+
+"Off · Sleep state unverified" = "Off · Sleep state unverified";
+
+"Enabled" = "Enabled";
+
+"Unverified" = "Unverified";
+
+"Observed system sleep override" = "Observed system sleep override";
+
+"MacStayAwake-owned session" = "MacStayAwake-owned session";
+
+"Existing override adopted; preserved on stop" = "Existing override adopted; preserved on stop";
+
+"No active helper session" = "No active helper session";
+
+"Helper sleep session" = "Helper sleep session";

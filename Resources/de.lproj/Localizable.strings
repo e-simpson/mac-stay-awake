@@ -195,3 +195,25 @@
 "Previous: %@ · Current: %@ · Target: %@" = "Vorher: %@ · Aktuell: %@ · Ziel: %@";
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "Der Akkustand liegt bei %lld %% und damit an oder unter der Grenze von %lld %%.";
+
+"System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "Der Systemruhezustand bleibt deaktiviert. Beim Schließen des Deckels wird dieser Mac möglicherweise nicht in den Ruhezustand versetzt.";
+
+"The system sleep override could not be verified." = "Die Einstellung für das Verhindern des Systemruhezustands konnte nicht überprüft werden.";
+
+"Off · System sleep disabled" = "Aus · Systemruhezustand deaktiviert";
+
+"Off · Sleep state unverified" = "Aus · Ruhezustand ungeprüft";
+
+"Enabled" = "Aktiviert";
+
+"Unverified" = "Ungeprüft";
+
+"Observed system sleep override" = "Beobachtete Ruhezustandssperre";
+
+"MacStayAwake-owned session" = "Von MacStayAwake verwaltete Sitzung";
+
+"Existing override adopted; preserved on stop" = "Vorhandene Sperre übernommen; bleibt beim Beenden erhalten";
+
+"No active helper session" = "Keine aktive Helfersitzung";
+
+"Helper sleep session" = "Ruhezustandssitzung des Helfers";

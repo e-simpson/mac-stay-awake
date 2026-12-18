@@ -195,3 +195,25 @@
 "Previous: %@ · Current: %@ · Target: %@" = "Ранее: %@ · Сейчас: %@ · Цель: %@";
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "Заряд %lld %% — на пороге %lld %% или ниже.";
+
+"System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "Системный сон остаётся отключённым. При закрытии крышки этот Mac может не перейти в режим сна.";
+
+"The system sleep override could not be verified." = "Не удалось проверить системный запрет сна.";
+
+"Off · System sleep disabled" = "Выкл. · Системный сон отключён";
+
+"Off · Sleep state unverified" = "Выкл. · Состояние сна не проверено";
+
+"Enabled" = "Включено";
+
+"Unverified" = "Не проверено";
+
+"Observed system sleep override" = "Наблюдаемый системный запрет сна";
+
+"MacStayAwake-owned session" = "Сеанс под управлением MacStayAwake";
+
+"Existing override adopted; preserved on stop" = "Используется существующий запрет; сохраняется после остановки";
+
+"No active helper session" = "Нет активного сеанса помощника";
+
+"Helper sleep session" = "Сеанс сна помощника";

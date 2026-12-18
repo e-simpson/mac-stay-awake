@@ -48,6 +48,7 @@ private final class FakeSessions: LidSessionService {
     var renewError: Error?
     var endError: Error?
     var onRenew: (() async -> Void)?
+    var onEnd: (() -> Void)?
     var onStatus: (() async -> Void)?
     var stopRecord: StopRecord?
     var paused = false
@@ -85,6 +86,7 @@ private final class FakeSessions: LidSessionService {
 
     func endSession() async throws {
         calls.append("end")
+        onEnd?()
         if let endError { throw endError }
         if let probeAtEnd { probedAtEnd.append(probeAtEnd()) }
     }
@@ -228,9 +230,16 @@ private final class FakeScreenLocker: ScreenLocking {
 private final class FakeActivityLog: ActivityLogging {
     private(set) var records: [(event: ActivityEvent, time: Date?)] = []
 
-    var events: [ActivityEvent] {
-        records.map(\.event)
+    // Lifecycle assertions stay independent of diagnostic observations; new tests inspect records.
+    var lifecycleRecords: [(event: ActivityEvent, time: Date?)] {
+        records.filter {
+            switch $0.event {
+            case .sleepFlag, .sleepSession: return false
+            default: return true
+            }
+        }
     }
+    var lifecycleEvents: [ActivityEvent] { lifecycleRecords.map(\.event) }
 
     func record(_ event: ActivityEvent, at time: Date?) {
         records.append((event, time))
@@ -288,6 +297,7 @@ final class ModeControllerTests: XCTestCase {
     private let power = FakePowerSource()
     private let locker = FakeScreenLocker()
     private let time = FakeTime()
+    private var liveSleepFlag: SleepFlagState = .off
     private let log = FakeActivityLog()
     private let settingEvents = FakeSettingEvents()
     private lazy var idleEvents = FakeIdleEvents(sessions: sessions)
@@ -323,6 +333,7 @@ final class ModeControllerTests: XCTestCase {
             settingEvents: settingEvents,
             brightness: brightness,
             closedLidSettings: closedLidSettings,
+            readSystemSleepFlag: { self.liveSleepFlag },
             leaseSeconds: 120,
             renewalSleep: renewalSleep ?? { try await Task.sleep(nanoseconds: 3_600_000_000_000) },
             timerCheckSleep: { try await Task.sleep(nanoseconds: 3_600_000_000_000) },
@@ -577,6 +588,58 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertGreaterThan(brightness.restores, restores)
         XCTAssertEqual(controller.mode, .lidClosed)
         try await controller.select(.off)
+    }
+
+    func testOffWarningPersistsWhenCleanupAcknowledgesButSleepIsStillDisabled() async throws {
+        liveSleepFlag = .on
+        let controller = makeController()
+        XCTAssertEqual(controller.systemSleepFlag, .on)
+        XCTAssertNotNil(controller.systemSleepWarning)
+        await controller.clearLeftover()
+        controller.dismissMessage()
+        XCTAssertNotNil(controller.systemSleepWarning, "The warning must not depend on a dismissible message")
+        let quit = await controller.prepareToQuit()
+        XCTAssertTrue(quit, "An existing override must not block Quit or be silently cleared")
+        XCTAssertEqual(liveSleepFlag, .on)
+        XCTAssertNotNil(controller.systemSleepWarning)
+        XCTAssertEqual(log.records.map(\.event).filter { if case .sleepFlag = $0 { return true }; return false }, [.sleepFlag(.on)])
+        liveSleepFlag = .off
+        controller.refreshSystemSleep()
+        XCTAssertNil(controller.systemSleepWarning)
+    }
+
+    func testShortSessionLogsVerifiedFlagChangesAndAcknowledgedOwnership() async throws {
+        let controller = makeController()
+        sessions.onStart = { self.liveSleepFlag = .on; self.sessions.session = .ours }
+        sessions.onEnd = { self.liveSleepFlag = .off; self.sessions.session = .noSession }
+        try await controller.select(.lidClosed)
+        XCTAssertEqual(controller.systemSleepFlag, .on)
+        try await controller.select(.off)
+        XCTAssertEqual(controller.systemSleepFlag, .off)
+        let observations = log.records.map(\.event).filter {
+            switch $0 { case .sleepFlag, .sleepSession: return true; default: return false }
+        }
+        XCTAssertEqual(observations, [.sleepFlag(.off), .sleepFlag(.on), .sleepSession(.ours), .sleepSession(.noSession), .sleepFlag(.off)])
+        controller.refreshSystemSleep()
+        XCTAssertEqual(log.records.map(\.event).filter { if case .sleepFlag = $0 { return true }; return false }.count, 3)
+    }
+
+    func testFailedStopStillReadsLiveFlagWithoutHidingRequiredRecovery() async throws {
+        let controller = makeController()
+        sessions.onStart = { self.liveSleepFlag = .on }
+        try await controller.select(.lidClosed)
+        sessions.endError = HelperError.timeout
+        sessions.onEnd = { self.liveSleepFlag = .unknown }
+        try await controller.select(.off)
+        XCTAssertEqual(controller.systemSleepFlag, .unknown)
+        XCTAssertNotNil(controller.systemSleepWarning)
+        XCTAssertTrue(preferences.helperRecoveryPending)
+        XCTAssertNotNil(controller.message)
+        sessions.endError = nil
+        let quit = await controller.prepareToQuit()
+        XCTAssertTrue(quit, "An advisory read failure must not block a successful cleanup")
+        XCTAssertFalse(preferences.helperRecoveryPending)
+        XCTAssertNotNil(controller.systemSleepWarning)
     }
 
     func testDisabledOverridesKeepCoreSessionActiveWithoutBrightnessSupport() async throws {
@@ -1188,7 +1251,7 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertEqual(preferences.timerSeconds, 1800)
         XCTAssertEqual(controller.mode, .keepScreenOn)
         XCTAssertEqual(sessions.calls, [])
-        XCTAssertEqual(log.events, [.modeOn(.keepScreenOn)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.keepScreenOn)])
     }
 
     func testExpiredScreenTimerCannotBeResurrectedBySelection() async throws {
@@ -1201,7 +1264,7 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertFalse(assertion.isHeld)
         XCTAssertEqual(preferences.timerLimit, 3600)
         XCTAssertNil(controller.modeStartedAt)
-        XCTAssertEqual(log.events.last, .modeOff(.keepScreenOn, .stopped(.timer, timerSeconds: 60)))
+        XCTAssertEqual(log.lifecycleEvents.last, .modeOff(.keepScreenOn, .stopped(.timer, timerSeconds: 60)))
     }
 
     func testHelperTimerUsesAcknowledgedOriginAndNeverRenewsOrStartsAnotherSession() async throws {
@@ -1224,7 +1287,7 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertEqual(sessions.calls, ["start 120", "reset timer 1800", "reset timer 1800", "reset timer 0"])
         XCTAssertEqual(controller.mode, .lidClosed)
         XCTAssertTrue(activity.isActive)
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed)])
     }
 
     func testNormalAndQuitWinAgainstSuspendedTimerReset() async throws {
@@ -1340,7 +1403,7 @@ final class ModeControllerTests: XCTestCase {
         sessions.stopRecord = StopRecord(reason: .timer, time: Date())
         do { try await controller.selectTimer(seconds: 1800); XCTFail("Expired session must fail") } catch {}
         XCTAssertEqual(controller.mode, .off)
-        XCTAssertEqual(log.events.last, .modeOff(.lidClosed, .stopped(.timer, timerSeconds: 60)))
+        XCTAssertEqual(log.lifecycleEvents.last, .modeOff(.lidClosed, .stopped(.timer, timerSeconds: 60)))
         XCTAssertEqual(preferences.timerSeconds, 60)
         XCTAssertEqual(sessions.calls.filter { $0.hasPrefix("start") }, ["start 120"])
         XCTAssertNotNil(controller.message)
@@ -1838,7 +1901,7 @@ final class ModeControllerTests: XCTestCase {
 
         try await controller.select(.keepScreenOn)
         try await controller.select(.off)
-        XCTAssertEqual(log.events, [.modeOn(.keepScreenOn), .modeOff(.keepScreenOn, .user)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.keepScreenOn), .modeOff(.keepScreenOn, .user)])
         XCTAssertTrue(log.records.allSatisfy { $0.time == nil })
     }
 
@@ -1847,7 +1910,7 @@ final class ModeControllerTests: XCTestCase {
 
         try await controller.select(.lidClosed)
         try await controller.select(.off)
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .modeOff(.lidClosed, .user)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .modeOff(.lidClosed, .user)])
     }
 
     func testLogOffWhileOffWritesNothing() async throws {
@@ -1855,7 +1918,7 @@ final class ModeControllerTests: XCTestCase {
 
         try await controller.select(.off)
         await controller.checkTimer()
-        XCTAssertEqual(log.events, [])
+        XCTAssertEqual(log.lifecycleEvents, [])
     }
 
     func testLogSwitchingModesWritesOffThenOn() async throws {
@@ -1863,10 +1926,10 @@ final class ModeControllerTests: XCTestCase {
         try await controller.select(.keepScreenOn)
 
         try await controller.select(.lidClosed)
-        XCTAssertEqual(log.events, [.modeOn(.keepScreenOn), .modeOff(.keepScreenOn, .user), .modeOn(.lidClosed)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.keepScreenOn), .modeOff(.keepScreenOn, .user), .modeOn(.lidClosed)])
 
         try await controller.select(.keepScreenOn)
-        XCTAssertEqual(Array(log.events.dropFirst(3)), [.modeOff(.lidClosed, .user), .modeOn(.keepScreenOn)])
+        XCTAssertEqual(Array(log.lifecycleEvents.dropFirst(3)), [.modeOff(.lidClosed, .user), .modeOn(.keepScreenOn)])
     }
 
     func testLogFailedTurnOnWritesNothing() async throws {
@@ -1876,7 +1939,7 @@ final class ModeControllerTests: XCTestCase {
 
         try? await controller.select(.keepScreenOn)
         try? await controller.select(.lidClosed)
-        XCTAssertEqual(log.events, [])
+        XCTAssertEqual(log.lifecycleEvents, [])
 
         assertion.shouldFail = false
         helper.notReady = nil
@@ -1884,7 +1947,7 @@ final class ModeControllerTests: XCTestCase {
         try await controller.select(.keepScreenOn)
         try? await controller.select(.lidClosed)
         XCTAssertEqual(controller.mode, .keepScreenOn)
-        XCTAssertEqual(log.events, [.modeOn(.keepScreenOn)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.keepScreenOn)])
     }
 
     func testLogEveryHelperStopWithItsTimeAndNumbers() async throws {
@@ -1910,7 +1973,7 @@ final class ModeControllerTests: XCTestCase {
             await controller.renew()
 
             XCTAssertEqual(controller.mode, .off)
-            let last = log.records.last
+            let last = log.lifecycleRecords.last
             XCTAssertEqual(last?.event, .modeOff(.lidClosed, .stopped(
                 stop.reason,
                 batteryPercent: stop.batteryPercent,
@@ -1919,7 +1982,7 @@ final class ModeControllerTests: XCTestCase {
             )))
             XCTAssertEqual(last?.time, stop.time)
         }
-        XCTAssertEqual(log.records.count, stops.count * 2)
+        XCTAssertEqual(log.lifecycleRecords.count, stops.count * 2)
     }
 
     func testLogKeepScreenOnTimerWithItsLength() async throws {
@@ -1930,7 +1993,7 @@ final class ModeControllerTests: XCTestCase {
 
         time.now += 3600
         await controller.checkTimer()
-        XCTAssertEqual(log.events, [
+        XCTAssertEqual(log.lifecycleEvents, [
             .modeOn(.keepScreenOn),
             .modeOff(.keepScreenOn, .stopped(.timer, timerSeconds: 3600)),
         ])
@@ -1943,14 +2006,14 @@ final class ModeControllerTests: XCTestCase {
 
         sessions.renewError = HelperError.timeout
         await controller.renew()
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .modeOff(.lidClosed, .error(HelperError.timeout.localizedDescription))])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .modeOff(.lidClosed, .error(HelperError.timeout.localizedDescription))])
 
         sessions.renewError = nil
         try await controller.select(.lidClosed)
         sessions.renewError = HelperError.helper(.noSession, "No active session.")
         await controller.renew()
-        XCTAssertEqual(log.events.last, .modeOff(.lidClosed, .error("No active session.")))
-        XCTAssertEqual(log.events.count, 4)
+        XCTAssertEqual(log.lifecycleEvents.last, .modeOff(.lidClosed, .error("No active session.")))
+        XCTAssertEqual(log.lifecycleEvents.count, 4)
     }
 
     func testLogSessionOfEarlierRunAtLaunch() async {
@@ -1958,7 +2021,7 @@ final class ModeControllerTests: XCTestCase {
         let controller = makeController()
 
         await controller.clearLeftover()
-        XCTAssertEqual(log.events, [.modeOff(.lidClosed, .previousSession)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOff(.lidClosed, .previousSession)])
     }
 
     func testLogReasonFoundAtLaunchWithItsTime() async {
@@ -1968,15 +2031,15 @@ final class ModeControllerTests: XCTestCase {
         let controller = makeController()
 
         await controller.clearLeftover()
-        XCTAssertEqual(log.events, [.modeOff(.lidClosed, .stopped(.idle, idleMinutes: 20))])
-        XCTAssertEqual(log.records.first?.time, stopped)
+        XCTAssertEqual(log.lifecycleEvents, [.modeOff(.lidClosed, .stopped(.idle, idleMinutes: 20))])
+        XCTAssertEqual(log.lifecycleRecords.first?.time, stopped)
     }
 
     func testLogQuietLaunchWritesNothing() async {
         let controller = makeController()
 
         await controller.clearLeftover()
-        XCTAssertEqual(log.events, [])
+        XCTAssertEqual(log.lifecycleEvents, [])
     }
 
     func testLogOneStopIsOneEntry() async throws {
@@ -1988,7 +2051,7 @@ final class ModeControllerTests: XCTestCase {
         await controller.renew()
         await controller.renew()
         await controller.clearLeftover()
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .modeOff(.lidClosed, .stopped(.thermal))])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .modeOff(.lidClosed, .stopped(.thermal))])
     }
 
     func testLogPauseAndResume() async throws {
@@ -2002,7 +2065,7 @@ final class ModeControllerTests: XCTestCase {
         sessions.paused = false
         powerMonitor.change()
         await settle { !controller.isPaused }
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .paused, .resumed])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .paused, .resumed])
     }
 
     func testLogLeavingModeWhilePausedIsNoResume() async throws {
@@ -2011,12 +2074,12 @@ final class ModeControllerTests: XCTestCase {
         try await controller.select(.lidClosed)
 
         try await controller.select(.off)
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .paused, .modeOff(.lidClosed, .user)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .paused, .modeOff(.lidClosed, .user)])
 
         try await controller.select(.lidClosed)
         sessions.renewError = HelperError.timeout
         await controller.renew()
-        XCTAssertFalse(log.events.dropFirst(3).contains(.resumed))
+        XCTAssertFalse(log.lifecycleEvents.dropFirst(3).contains(.resumed))
     }
 
     // MARK: Idle events
@@ -2035,7 +2098,7 @@ final class ModeControllerTests: XCTestCase {
         ]
 
         await controller.renew()
-        XCTAssertEqual(log.events, [
+        XCTAssertEqual(log.lifecycleEvents, [
             .modeOn(.lidClosed),
             .keptAwakeByApp("Example"),
             .keptAwakeByLoad(busiest: "example-tool"),
@@ -2043,7 +2106,7 @@ final class ModeControllerTests: XCTestCase {
             .keptAwakeByInput,
             .idleStarted(minutes: 20),
         ])
-        XCTAssertEqual(log.records.dropFirst().map(\.time), [
+        XCTAssertEqual(log.lifecycleRecords.dropFirst().map(\.time), [
             eventTime, eventTime + 60, eventTime + 120, eventTime + 180, eventTime + 240,
         ])
     }
@@ -2065,7 +2128,7 @@ final class ModeControllerTests: XCTestCase {
 
         try await controller.select(.off)
         XCTAssertEqual(idleEvents.requests, [["start 120"]])
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .idleStarted(minutes: 20), .modeOff(.lidClosed, .user)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .idleStarted(minutes: 20), .modeOff(.lidClosed, .user)])
 
         try await controller.select(.lidClosed)
         try await controller.select(.keepScreenOn)
@@ -2087,7 +2150,7 @@ final class ModeControllerTests: XCTestCase {
         await controller.renew()
         XCTAssertEqual(idleEvents.requests, [["start 120", "renew 120", "end"]])
         XCTAssertEqual(sessions.calls, ["start 120", "renew 120", "end", "reason", "clear reason"])
-        XCTAssertEqual(log.events, [
+        XCTAssertEqual(log.lifecycleEvents, [
             .modeOn(.lidClosed),
             .idleStarted(minutes: 20),
             .modeOff(.lidClosed, .stopped(.idle, idleMinutes: 20)),
@@ -2102,7 +2165,7 @@ final class ModeControllerTests: XCTestCase {
 
         await controller.clearLeftover()
         XCTAssertEqual(idleEvents.requests, [["end"]])
-        XCTAssertEqual(log.events, [.idleStarted(minutes: 10), .modeOff(.lidClosed, .stopped(.idle, idleMinutes: 10))])
+        XCTAssertEqual(log.lifecycleEvents, [.idleStarted(minutes: 10), .modeOff(.lidClosed, .stopped(.idle, idleMinutes: 10))])
     }
 
     func testAFailedIdleEventCallChangesNothing() async throws {
@@ -2122,7 +2185,7 @@ final class ModeControllerTests: XCTestCase {
         try await controller.select(.off)
         XCTAssertEqual(sessions.calls, ["start 120", "renew 120", "renew 120", "end"])
         XCTAssertNil(controller.message)
-        XCTAssertEqual(log.events, [.modeOn(.lidClosed), .paused, .modeOff(.lidClosed, .user)])
+        XCTAssertEqual(log.lifecycleEvents, [.modeOn(.lidClosed), .paused, .modeOff(.lidClosed, .user)])
 
         await controller.clearLeftover()
         XCTAssertNil(controller.message)
@@ -2428,9 +2491,9 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertEqual(preferences.idleSleepMinutes, 30, "the saved minutes do not change")
         XCTAssertEqual(sessions.safety.first?.idleSleepMinutes, 30, "the session starts with Sleep when idle")
         XCTAssertEqual(helper.prepareCount, 1)
-        XCTAssertEqual(log.events.prefix(2), [.scheduledWake, .modeOnBySchedule(.lidClosed)])
-        XCTAssertFalse(log.events.contains(.modeOn(.lidClosed)))
-        XCTAssertFalse(log.events.contains(.wake))
+        XCTAssertEqual(log.lifecycleEvents.prefix(2), [.scheduledWake, .modeOnBySchedule(.lidClosed)])
+        XCTAssertFalse(log.lifecycleEvents.contains(.modeOn(.lidClosed)))
+        XCTAssertFalse(log.lifecycleEvents.contains(.wake))
         let request = wakeService.requests.last!
         XCTAssertEqual(request.minutes, [480])
         XCTAssertEqual(request.sessionCalls.first, "start 120", "the helper is asked after the mode is on")
@@ -2445,7 +2508,7 @@ final class ModeControllerTests: XCTestCase {
         try await controller.select(.off)
         XCTAssertFalse(preferences.idleSleepEnabled)
         XCTAssertEqual(preferences.idleSleepMinutes, 20)
-        XCTAssertEqual(log.events, [
+        XCTAssertEqual(log.lifecycleEvents, [
             .modeOnBySchedule(.lidClosed),
             .modeOff(.lidClosed, .user),
         ])
@@ -2465,7 +2528,7 @@ final class ModeControllerTests: XCTestCase {
             let wakeService = FakeWakeService(sessions: sessions)
             let scheduler = await makeScheduler(controller, wakeService: wakeService)
             let requestsBefore = wakeService.requests.count
-            let eventsBefore = log.events.count
+            let eventsBefore = log.lifecycleEvents.count
 
             scheduler.macDidWake()
             await settle { wakeService.requests.count > requestsBefore }
@@ -2474,7 +2537,7 @@ final class ModeControllerTests: XCTestCase {
             XCTAssertFalse(preferences.idleSleepEnabled, "\(source)")
             XCTAssertEqual(helper.prepareCount, 0, "\(source)")
             XCTAssertEqual(sessions.calls, [], "\(source)")
-            XCTAssertEqual(Array(log.events.dropFirst(eventsBefore)), [
+            XCTAssertEqual(Array(log.lifecycleEvents.dropFirst(eventsBefore)), [
                 .scheduledWake,
                 .modeSkipped(.lidClosed, .notOnPower),
             ], "\(source)")
@@ -2487,14 +2550,14 @@ final class ModeControllerTests: XCTestCase {
         await controller.turnOnBySchedule()
         XCTAssertEqual(controller.mode, .off)
         XCTAssertFalse(preferences.idleSleepEnabled)
-        XCTAssertEqual(log.events, [.modeSkipped(.lidClosed, .error("The helper is not ready."))])
+        XCTAssertEqual(log.lifecycleEvents, [.modeSkipped(.lidClosed, .error("The helper is not ready."))])
 
         helper.notReady = nil
         sessions.startError = HelperError.helper(.flagWriteFailed, "The sleep setting could not be changed.")
         await controller.turnOnBySchedule()
         XCTAssertEqual(controller.mode, .off)
         XCTAssertFalse(preferences.idleSleepEnabled)
-        XCTAssertEqual(log.events.last, .modeSkipped(.lidClosed, .error("The sleep setting could not be changed.")))
+        XCTAssertEqual(log.lifecycleEvents.last, .modeSkipped(.lidClosed, .error("The sleep setting could not be changed.")))
     }
 
     func testScheduledTurnOnFailureKeepsSleepWhenIdleThatWasAlreadyOn() async {
@@ -2511,7 +2574,7 @@ final class ModeControllerTests: XCTestCase {
         let wakeService = FakeWakeService(sessions: sessions)
         let scheduler = await makeScheduler(controller, wakeService: wakeService)
         let requestsBefore = wakeService.requests.count
-        let eventsBefore = log.events.count
+        let eventsBefore = log.lifecycleEvents.count
 
         scheduler.macDidWake()
         await settle { wakeService.requests.count > requestsBefore }
@@ -2519,7 +2582,7 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertEqual(controller.mode, .keepScreenOn)
         XCTAssertFalse(preferences.idleSleepEnabled)
         XCTAssertEqual(power.reads, 0)
-        XCTAssertEqual(Array(log.events.dropFirst(eventsBefore)), [.scheduledWake])
+        XCTAssertEqual(Array(log.lifecycleEvents.dropFirst(eventsBefore)), [.scheduledWake])
     }
 
     func testScheduledWakeLeavesARunningSessionAlone() async throws {
@@ -2528,7 +2591,7 @@ final class ModeControllerTests: XCTestCase {
         let wakeService = FakeWakeService(sessions: sessions)
         let scheduler = await makeScheduler(controller, wakeService: wakeService)
         let requestsBefore = wakeService.requests.count
-        let eventsBefore = log.events.count
+        let eventsBefore = log.lifecycleEvents.count
         let callsBefore = sessions.calls
 
         scheduler.macDidWake()
@@ -2538,6 +2601,6 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertFalse(preferences.idleSleepEnabled)
         XCTAssertEqual(helper.prepareCount, 1)
         XCTAssertEqual(sessions.calls, callsBefore)
-        XCTAssertEqual(Array(log.events.dropFirst(eventsBefore)), [.scheduledWake])
+        XCTAssertEqual(Array(log.lifecycleEvents.dropFirst(eventsBefore)), [.scheduledWake])
     }
 }

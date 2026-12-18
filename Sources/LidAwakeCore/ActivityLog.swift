@@ -5,6 +5,10 @@ import LidAwakeShared
 /// What happened, without any text: the log window words it in the language of the interface.
 public enum ActivityEvent: Equatable {
     case setting(SettingEvent)
+    /// Read-only live kernel observation; not a claim that this app wrote the flag.
+    case sleepFlag(SleepFlagState)
+    /// Last acknowledged helper runtime session; not filesystem marker provenance.
+    case sleepSession(SessionOwnership)
     case modeOn(Mode)
     /// Turned on after the Mac woke on schedule.
     case modeOnBySchedule(Mode)
@@ -184,7 +188,7 @@ struct StoredEntry: Codable {
     }
 
     private enum Key: String, CodingKey {
-        case kind, time, mode, reason, battery, idle, timer, message, name, busiest, minutes, by, setting
+        case kind, time, mode, reason, battery, idle, timer, message, name, busiest, minutes, by, setting, flag, session
     }
 
     // A damaged entry is skipped like an unknown one, so it does not cost the rest of the log.
@@ -197,6 +201,12 @@ struct StoredEntry: Codable {
         let kind = try container.decode(String.self, forKey: .kind)
         let event: ActivityEvent?
         switch kind {
+        case ActivityToken.sleepFlag:
+            guard let flag = SleepFlagState(rawValue: try container.decode(Int.self, forKey: .flag)) else { return nil }
+            event = .sleepFlag(flag)
+        case ActivityToken.sleepSession:
+            guard let session = SessionOwnership(rawValue: try container.decode(Int.self, forKey: .session)) else { return nil }
+            event = .sleepSession(session)
         case ActivityToken.setting:
             let observation = try container.decode(SettingEvent.self, forKey: .setting)
             event = observation.isValid ? .setting(observation) : nil
@@ -278,6 +288,10 @@ struct StoredEntry: Codable {
         try container.encode(ActivityToken.kind(of: entry.event), forKey: .kind)
         try container.encode(entry.time.timeIntervalSince1970, forKey: .time)
         switch entry.event {
+        case .sleepFlag(let flag):
+            try container.encode(flag.rawValue, forKey: .flag)
+        case .sleepSession(let session):
+            try container.encode(session.rawValue, forKey: .session)
         case .setting(let event):
             try container.encode(event, forKey: .setting)
         case .modeOn(let mode):
@@ -332,6 +346,8 @@ public enum ActivityToken {
     static let busyWatched = "busy-watched"
     static let busyCPU = "busy-cpu"
     static let busyInput = "busy-input"
+    static let sleepFlag = "sleep-flag-observed"
+    static let sleepSession = "sleep-session-observed"
     static let idleStart = "idle-start"
     static let user = "user"
     static let error = "error"
@@ -354,6 +370,8 @@ public enum ActivityToken {
 
     static func kind(of event: ActivityEvent) -> String {
         switch event {
+        case .sleepFlag: return sleepFlag
+        case .sleepSession: return sleepSession
         case .setting: return setting
         case .modeOn, .modeOnBySchedule: return modeOn
         case .modeOff: return modeOff
@@ -409,6 +427,10 @@ public enum ActivityToken {
         formatter.timeZone = timeZone
         var parts = [formatter.string(from: entry.time), kind(of: entry.event)]
         switch entry.event {
+        case .sleepFlag(let flag):
+            parts.append("sleep-disabled=\(flag.token)")
+        case .sleepSession(let session):
+            parts.append("session=\(session.token)")
         case .setting(let event):
             parts += ["setting=\(event.setting.rawValue)", "source=\(event.source.rawValue)",
                       "operation=\(event.operation.rawValue)", "outcome=\(event.outcome.rawValue)"]

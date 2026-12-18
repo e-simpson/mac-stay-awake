@@ -48,6 +48,26 @@ final class ActivityLogTests: XCTestCase {
         XCTAssertEqual(json["version"] as? Int, 1)
     }
 
+    func testSleepObservationsRoundTripAndRejectInvalidEnumValues() throws {
+        let events: [ActivityEvent] = [.sleepFlag(.on), .sleepFlag(.off), .sleepFlag(.unknown),
+            .sleepSession(.ours), .sleepSession(.foreign), .sleepSession(.noSession)]
+        let log = makeLog()
+        for (i, event) in events.enumerated() { log.record(event, at: at(Double(i))) }
+        XCTAssertEqual(ActivityLog.read(from: fileURL).map(\.event), events)
+        XCTAssertTrue(ActivityToken.line(for: log.entries[0]).contains("sleep-disabled=1"))
+        XCTAssertTrue(ActivityToken.line(for: log.entries[4]).contains("session=foreign"))
+        XCTAssertEqual(ActivityRow(log.entries[2]).detail, "Unverified")
+        XCTAssertEqual(ActivityRow(log.entries[5]).detail, "No active helper session")
+        var file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? [String: Any])
+        XCTAssertEqual(file["version"] as? Int, 1)
+        var entries = try XCTUnwrap(file["entries"] as? [[String: Any]])
+        entries += [["kind": "sleep-flag-observed", "flag": 99, "time": at(8).timeIntervalSince1970],
+                    ["kind": "sleep-session-observed", "session": 99, "time": at(9).timeIntervalSince1970]]
+        file["entries"] = entries
+        try JSONSerialization.data(withJSONObject: file).write(to: fileURL)
+        XCTAssertEqual(ActivityLog.read(from: fileURL).map(\.event), events)
+    }
+
     func testRecordAddsEntryAtCurrentTime() {
         let log = makeLog()
         log.record(.modeOn(.lidClosed))

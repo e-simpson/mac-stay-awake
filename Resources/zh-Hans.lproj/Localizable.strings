@@ -195,3 +195,25 @@
 "Previous: %@ · Current: %@ · Target: %@" = "原值：%@ · 当前：%@ · 目标：%@";
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "电量为 %lld%%，已达到或低于 %lld%% 的下限。";
+
+"System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "系统睡眠仍被禁用。合上盖子可能不会让此 Mac 进入睡眠。";
+
+"The system sleep override could not be verified." = "无法验证系统睡眠限制。";
+
+"Off · System sleep disabled" = "已关闭 · 系统睡眠被禁用";
+
+"Off · Sleep state unverified" = "已关闭 · 睡眠状态未验证";
+
+"Enabled" = "已启用";
+
+"Unverified" = "未验证";
+
+"Observed system sleep override" = "检测到的系统睡眠限制";
+
+"MacStayAwake-owned session" = "由 MacStayAwake 管理的会话";
+
+"Existing override adopted; preserved on stop" = "已沿用现有睡眠限制；停止后保留";
+
+"No active helper session" = "没有活动的辅助程序会话";
+
+"Helper sleep session" = "辅助程序睡眠会话";
