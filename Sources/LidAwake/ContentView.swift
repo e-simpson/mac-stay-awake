@@ -88,6 +88,7 @@ struct ContentView: View {
                 .font(.system(size: 11))
                 .padding(.vertical, 6)
             }
+            recoveryKeyWarning
             settingsRows
             Divider().padding(.vertical, 4)
             footer
@@ -95,6 +96,25 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 4)
         .background(HeightReader(height: $scrollingContentHeight))
+    }
+
+    @ViewBuilder
+    private var recoveryKeyWarning: some View {
+        if controller.mode == .lidClosed {
+            switch controller.recoveryKeyStatus {
+            case .unavailable:
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Esc recovery is unavailable. Try again or reopen MacStayAwake.")
+                    Button("Retry Esc recovery") { controller.refreshRecoveryKeys() }
+                        .buttonStyle(.link)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+            case .inactive, .registered:
+                EmptyView()
+            }
+        }
     }
 
     private var maxHeight: CGFloat? {
@@ -116,7 +136,8 @@ struct ContentView: View {
         TimelineView(.periodic(from: .now, by: 15)) { _ in
             let status = StatusLine.header(
                 mode: controller.mode, isStarting: helperSetup.isWaiting, isPaused: controller.isPaused,
-                hasWarning: controller.message != nil || helperSetup.prompt != nil,
+                hasWarning: controller.message != nil || helperSetup.prompt != nil
+                    || controller.recoveryKeyStatus == .unavailable,
                 power: power.read(), showsBattery: preferences.batteryLimitEnabled,
                 batteryLimit: preferences.batteryLimitEnabled && preferences.batteryLimitApplies ? preferences.batteryLimitPercent : nil,
                 thermal: preferences.thermalProtectionEnabled ? ProcessInfoThermalState().read() : nil,

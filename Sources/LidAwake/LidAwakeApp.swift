@@ -36,12 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         helperClient = HelperClient()
         #if PERSONAL_PREVIEW
         let readSleepFlag: () -> SleepFlagState = { .off }
+        let recoveryKeys: RecoveryKeyRegistering = NoRecoveryKeys()
         let displayAssertion: PowerAssertion = PreviewPowerAssertion()
         let brightness: DisplayBrightnessControlling = PreviewBrightness()
         let closedLidSettings: ClosedLidSettingsControlling = NoClosedLidSettings()
         let settingEvents: SettingEventFetching = NoSettingEvents()
         #else
         let readSleepFlag: () -> SleepFlagState = SystemSleepFlag.read
+        let recoveryKeys: RecoveryKeyRegistering = SystemRecoveryKeys()
         let displayAssertion: PowerAssertion = DisplaySleepAssertion()
         let brightness: DisplayBrightnessControlling = DisplayBrightness(activityLog: activityLog)
         let closedLidSettings: ClosedLidSettingsControlling = ClosedLidSettings(activityLog: activityLog)
@@ -58,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settingEvents: settingEvents,
             brightness: brightness,
             closedLidSettings: closedLidSettings,
+            recoveryKeys: recoveryKeys,
             readSystemSleepFlag: readSleepFlag
         )
         let scheduler = WakeScheduler(

@@ -68,6 +68,7 @@ enum WindowSnapshot {
         let isDark: Bool
         var showsAutoLogout = false
         var chargingOnly = false
+        var recoveryStatus: RecoveryKeyStatus = .inactive
         var sleepFlag: SleepFlagState?
         var maxHeight: CGFloat?
         var name: String?
@@ -75,6 +76,7 @@ enum WindowSnapshot {
         static let all = [
             Shot(mode: .off, isDark: true, sleepFlag: .on, name: "off-sleep-disabled-dark.png"),
             Shot(mode: .off, isDark: false, sleepFlag: .unknown, name: "off-sleep-unverified-light.png"),
+            Shot(mode: .lidClosed, isDark: true, recoveryStatus: .unavailable, name: "recovery-unavailable-dark.png"),
             Shot(mode: .off, isDark: false),
             Shot(mode: .off, isDark: true),
             Shot(mode: .lidClosed, isDark: false),
@@ -111,7 +113,7 @@ enum WindowSnapshot {
         shotArguments[WakePreferences.Key.wakeMinuteOfDay] = WakePreferences.defaultMinuteOfDay
         UserDefaults.standard.setVolatileDomain(shotArguments, forName: UserDefaults.argumentDomain)
         defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
-        let inert = Inert()
+        let inert = Inert(lidClosed: shot.recoveryStatus != .inactive)
         let controller = ModeController(
             displayAssertion: inert,
             helper: inert,
@@ -122,6 +124,7 @@ enum WindowSnapshot {
             powerSourceMonitor: inert,
             lidMonitor: inert,
             brightness: SnapshotBrightness(),
+            recoveryKeys: SnapshotRecoveryKeys(status: shot.recoveryStatus),
             readSystemSleepFlag: { shot.sleepFlag ?? (shot.mode == .lidClosed ? .on : .off) }
         )
         // The display assertion and the helper are inert, so selecting a mode keeps nothing awake.
@@ -444,12 +447,21 @@ private struct SnapshotBrightness: DisplayBrightnessControlling {
     func restore() -> DisplayBrightnessResult { .unchanged }
 }
 
+@MainActor
+private final class SnapshotRecoveryKeys: RecoveryKeyRegistering {
+    let status: RecoveryKeyStatus
+    init(status: RecoveryKeyStatus) { self.status = status }
+    func register(_ pressed: @escaping () -> Void) -> RecoveryKeyStatus { status }
+    func unregister() -> Bool { true }
+}
+
 /// Stands in for everything outside the window, so drawing it has no effect.
 @MainActor
 private final class Inert: PowerAssertion, HelperPreparing, HelperInstalling, LidSessionService, StopNotifying,
     ActivityHolding, PowerSourceMonitoring, LidMonitoring, LoginItemService, LaunchAtLoginStore,
     ScheduledWakeService, ActivityLogging, ClockChangeMonitoring {
-    nonisolated var isClosed: Bool? { false }
+    nonisolated let isClosed: Bool?
+    init(lidClosed: Bool = false) { isClosed = lidClosed }
     nonisolated var isHeld: Bool { false }
     nonisolated func acquire() throws {}
     nonisolated func release() {}

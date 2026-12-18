@@ -196,6 +196,12 @@
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "电量为 %lld%%，已达到或低于 %lld%% 的下限。";
 
+"Esc recovery is unavailable. Try again or reopen MacStayAwake." = "Esc 恢复不可用。请重试或重新打开 MacStayAwake。";
+
+"Retry Esc recovery" = "重试 Esc 恢复";
+
+"The Esc shortcut could not be released. Quit and reopen MacStayAwake." = "无法释放 Esc 快捷键。请退出并重新打开 MacStayAwake。";
+
 "System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "系统睡眠仍被禁用。合上盖子可能不会让此 Mac 进入睡眠。";
 
 "The system sleep override could not be verified." = "无法验证系统睡眠限制。";

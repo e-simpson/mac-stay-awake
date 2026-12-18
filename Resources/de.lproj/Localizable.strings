@@ -196,6 +196,12 @@
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "Der Akkustand liegt bei %lld %% und damit an oder unter der Grenze von %lld %%.";
 
+"Esc recovery is unavailable. Try again or reopen MacStayAwake." = "Die Esc-Wiederherstellung ist nicht verfügbar. Versuche es erneut oder öffne MacStayAwake neu.";
+
+"Retry Esc recovery" = "Esc-Wiederherstellung erneut versuchen";
+
+"The Esc shortcut could not be released. Quit and reopen MacStayAwake." = "Die Esc-Tastenkombination konnte nicht freigegeben werden. Beende MacStayAwake und öffne es erneut.";
+
 "System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "Der Systemruhezustand bleibt deaktiviert. Beim Schließen des Deckels wird dieser Mac möglicherweise nicht in den Ruhezustand versetzt.";
 
 "The system sleep override could not be verified." = "Die Einstellung für das Verhindern des Systemruhezustands konnte nicht überprüft werden.";

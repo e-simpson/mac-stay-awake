@@ -22,6 +22,19 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
 
     @Published public private(set) var isQuitting = false
 
+    @Published public private(set) var recoveryKeyStatus: RecoveryKeyStatus = .inactive
+    private enum RecoveryKeySession {
+        case inactive
+        case watching(UUID, armed: Bool)
+        case stopping(UUID)
+    }
+    private var recoveryKeySession: RecoveryKeySession = .inactive
+    private let recoveryKeys: RecoveryKeyRegistering
+    private var isRecoveryKeyStopping: Bool {
+        if case .stopping = recoveryKeySession { return true }
+        return false
+    }
+
     @Published public private(set) var systemSleepFlag: SleepFlagState?
     private let readSystemSleepFlag: () -> SleepFlagState
     private var lastSleepSession: SessionOwnership?
@@ -84,6 +97,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         settingEvents: SettingEventFetching = NoSettingEvents(),
         brightness: DisplayBrightnessControlling,
         closedLidSettings: ClosedLidSettingsControlling = NoClosedLidSettings(),
+        recoveryKeys: RecoveryKeyRegistering = NoRecoveryKeys(),
         readSystemSleepFlag: @escaping () -> SleepFlagState = SystemSleepFlag.read,
         leaseSeconds: Int = 120,
         renewalSleep: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 30_000_000_000) },
@@ -105,6 +119,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         self.settingEvents = settingEvents
         self.brightness = brightness
         self.closedLidSettings = closedLidSettings
+        self.recoveryKeys = recoveryKeys
         self.readSystemSleepFlag = readSystemSleepFlag
         self.leaseSeconds = leaseSeconds
         self.renewalSleep = renewalSleep
@@ -323,6 +338,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
                     mode = .off
                     return
                 }
+                beginRecoveryKeys()
                 do {
                     // A timeout can arrive after the helper applied changes; reconcile it too.
                     let safety = preferences.helperSettings
@@ -337,6 +353,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
                     try syncBrightness(active: true)
                     queueSettingEventRefresh()
                 } catch {
+                    endRecoveryKeys()
                     _ = brightness.restore()
                     do {
                         try await endHelperSession()
@@ -435,9 +452,11 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
             queueSettingEventRefresh()
             await recordIdleEvents()
             await updatePauseState()
-            if stopRequested {
+            if stopRequested || isRecoveryKeyStopping {
+                let stoppedByKey = isRecoveryKeyStopping
                 await leaveCurrentMode()
                 mode = .off
+                if stoppedByKey { recordTurnedOffByUser(.lidClosed) }
                 modeEnded(.lidClosed)
             } else {
                 try syncBrightness(active: !isPaused)
@@ -503,6 +522,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
 
     // Stay Awake keeps the Mac awake, so the usual lock on sleep never happens.
     private func lidChanged(closed: Bool) {
+        if closed { armRecoveryKeys() }
         if closed, mode == .lidClosed, preferences.lockOnLidCloseEnabled, screenLocker.isAvailable {
             screenLocker.lock()
         }
@@ -510,8 +530,10 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
     }
 
     private func syncBrightness(active: Bool) throws {
+        let active = active && !isRecoveryKeyStopping
         let displayActive = active && preferences.displayOffWhenClosed
         let lidState = lidMonitor.isClosed
+        if active && lidState == true { armRecoveryKeys() }
         if active && lidState == nil && (preferences.displayOffWhenClosed || preferences.muteWhenClosed) {
             throw brightnessError("The lid state could not be read.")
         }
@@ -557,6 +579,56 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         guard lastSleepSession != session else { return }
         lastSleepSession = session
         activityLog.record(.sleepSession(session))
+    }
+
+    private func beginRecoveryKeys() {
+        endRecoveryKeys()
+        recoveryKeySession = .watching(UUID(), armed: lidMonitor.isClosed == true)
+        refreshRecoveryKeys()
+    }
+
+    private func endRecoveryKeys() {
+        releaseRecoveryKey()
+        recoveryKeySession = .inactive
+        recoveryKeyStatus = .inactive
+    }
+
+    private func armRecoveryKeys() {
+        if case .watching(_, false) = recoveryKeySession {
+            // A key received before close must not become armed while awaiting delivery.
+            recoveryKeySession = .watching(UUID(), armed: true)
+            refreshRecoveryKeys()
+        }
+    }
+
+    public func refreshRecoveryKeys() {
+        guard case .watching(let id, true) = recoveryKeySession else { return }
+        recoveryKeyStatus = recoveryKeys.register { [weak self] in self?.recoveryKeyPressed(session: id) }
+    }
+
+    private func releaseRecoveryKey() {
+        if !recoveryKeys.unregister() {
+            showFailure(String(localized: "The Esc shortcut could not be released. Quit and reopen MacStayAwake."))
+        }
+    }
+
+    private func recoveryKeyPressed(session id: UUID) {
+        guard !isQuitting, case .watching(id, true) = recoveryKeySession else { return }
+        recoveryKeySession = .stopping(id)
+        releaseRecoveryKey()
+        recoveryKeyStatus = .inactive
+        stopRequested = true
+        _ = brightness.restore()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            while self.isBusy {
+                await withCheckedContinuation { self.idleWaiters.append($0) }
+                guard case .stopping(id) = self.recoveryKeySession else { return }
+            }
+            guard case .stopping(id) = self.recoveryKeySession else { return }
+            do { try await self.select(.off) }
+            catch { self.showFailure(error.localizedDescription) }
+        }
     }
 
     private func brightnessError(_ message: String) -> NSError {
@@ -714,6 +786,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
     }
 
     private func leaveCurrentMode() async {
+        endRecoveryKeys()
         let restored = brightness.restore()
         modeStartedAt = nil
         switch mode {

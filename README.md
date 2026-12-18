@@ -17,6 +17,7 @@
 
 - Mac stays awake when turned on, normal when off
 - Right click menu bar icon to quick toggle
+- Esc stops a session after lid close
 - Can change settings while closed:
   - Low power
   - Display & keyboard off

@@ -188,9 +188,14 @@ private final class FakeBrightness: DisplayBrightnessControlling {
     var sampleResult = DisplayBrightnessResult.sampled
     var closeResult = DisplayBrightnessResult.dimmed
     var restoreResult = DisplayBrightnessResult.restored
+    var onRestore: (() -> Void)?
     func sampleWhileOpen() -> DisplayBrightnessResult { samples += 1; return sampleResult }
     func close() -> DisplayBrightnessResult { closed += 1; return closeResult }
-    func restore() -> DisplayBrightnessResult { restores += 1; return restoreResult }
+    func restore() -> DisplayBrightnessResult {
+        restores += 1
+        onRestore?()
+        return restoreResult
+    }
 }
 
 private final class FakeLidMonitor: LidMonitoring {
@@ -215,6 +220,19 @@ private final class FakeClosedLidSettings: ClosedLidSettingsControlling {
         calls.append((closed, mute, keyboard))
         return succeeds
     }
+}
+
+@MainActor
+private final class FakeRecoveryKeys: RecoveryKeyRegistering {
+    var pressed: (() -> Void)?
+    var status: RecoveryKeyStatus = .registered
+    var registrations = 0
+    func register(_ pressed: @escaping () -> Void) -> RecoveryKeyStatus {
+        registrations += 1
+        self.pressed = status == .registered ? pressed : nil
+        return status
+    }
+    func unregister() -> Bool { pressed = nil; return true }
 }
 
 private final class FakeScreenLocker: ScreenLocking {
@@ -294,6 +312,7 @@ final class ModeControllerTests: XCTestCase {
     private let lidMonitor = FakeLidMonitor()
     private let brightness = FakeBrightness()
     private let closedLidSettings = FakeClosedLidSettings()
+    private let recoveryKeys = FakeRecoveryKeys()
     private let power = FakePowerSource()
     private let locker = FakeScreenLocker()
     private let time = FakeTime()
@@ -334,6 +353,7 @@ final class ModeControllerTests: XCTestCase {
             settingEvents: settingEvents,
             brightness: brightness,
             closedLidSettings: closedLidSettings,
+            recoveryKeys: recoveryKeys,
             readSystemSleepFlag: { self.liveSleepFlag },
             leaseSeconds: 120,
             renewalSleep: renewalSleep ?? { try await Task.sleep(nanoseconds: 3_600_000_000_000) },
@@ -641,6 +661,121 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertTrue(quit, "An advisory read failure must not block a successful cleanup")
         XCTAssertFalse(preferences.helperRecoveryPending)
         XCTAssertNotNil(controller.systemSleepWarning)
+    }
+
+    func testRecoveryKeyArmsOnlyAfterLidCloseAndRestoresBeforeStopping() async throws {
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        let originalRestores = brightness.restores
+        XCTAssertEqual(recoveryKeys.registrations, 0, "Esc must not be registered before lid close")
+        XCTAssertNil(recoveryKeys.pressed)
+        recoveryKeys.pressed?()
+        await settle { !controller.isBusy }
+        XCTAssertEqual(controller.mode, .lidClosed)
+        XCTAssertEqual(brightness.restores, originalRestores)
+        lidMonitor.change(closed: true)
+        await settle { self.brightness.closed > 0 }
+        let restores = brightness.restores
+        recoveryKeys.pressed?()
+        XCTAssertGreaterThan(brightness.restores, restores, "Restore before scheduling any helper cleanup")
+        XCTAssertNil(recoveryKeys.pressed, "Release Esc immediately, before helper cleanup")
+        await settle { controller.mode == .off }
+        XCTAssertEqual(controller.mode, .off, "A stuck closed-lid signal must not prevent recovery")
+        XCTAssertNil(recoveryKeys.pressed)
+    }
+
+    func testLidEventQueuedByKeyRecoveryCannotRedimTheDisplay() async throws {
+        lidMonitor.isClosed = true
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        let closes = brightness.closed
+        brightness.onRestore = {
+            self.brightness.onRestore = nil
+            self.lidMonitor.change(closed: true)
+        }
+        recoveryKeys.pressed?()
+        await settle { controller.mode == .off }
+        XCTAssertEqual(brightness.closed, closes, "An already queued lid check must respect latched cancellation")
+        XCTAssertEqual(controller.mode, .off)
+    }
+
+    func testRecoveryKeyDuringRenewalCannotRedimOrRepeat() async throws {
+        lidMonitor.isClosed = true
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        var resume: CheckedContinuation<Void, Never>?
+        sessions.onRenew = { await withCheckedContinuation { resume = $0 } }
+        let renewing = Task { await controller.renew() }
+        await settle { resume != nil }
+        let closes = brightness.closed
+        let restores = brightness.restores
+        let press = try XCTUnwrap(recoveryKeys.pressed)
+        press()
+        XCTAssertGreaterThan(brightness.restores, restores)
+        let restored = brightness.restores
+        press()
+        XCTAssertEqual(brightness.restores, restored, "Duplicate key input must not start another recovery")
+        XCTAssertTrue(controller.isBusy)
+        lidMonitor.change(closed: true)
+        resume?.resume()
+        await renewing.value
+        await settle { controller.mode == .off }
+        XCTAssertEqual(brightness.closed, closes)
+        XCTAssertEqual(controller.mode, .off)
+        XCTAssertFalse(closedLidSettings.calls.last!.closed)
+    }
+
+    func testRecoveryKeyCancelsStartingWhileAlreadyClosed() async {
+        lidMonitor.isClosed = true
+        let controller = makeController()
+        var resume: CheckedContinuation<Void, Never>?
+        sessions.onStart = { await withCheckedContinuation { resume = $0 } }
+        let starting = Task { try? await controller.select(.lidClosed) }
+        await settle { resume != nil }
+        recoveryKeys.pressed?()
+        resume?.resume()
+        await starting.value
+        await settle { !controller.isBusy }
+        XCTAssertEqual(controller.mode, .off)
+        XCTAssertEqual(brightness.closed, 0, "Cancellation during start must prevent initial dimming")
+        XCTAssertNil(recoveryKeys.pressed)
+    }
+
+    func testOldRecoveryKeyCannotStopANewArmedSession() async throws {
+        lidMonitor.isClosed = true
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        let oldPress = try XCTUnwrap(recoveryKeys.pressed)
+        try await controller.select(.off)
+        try await controller.select(.lidClosed)
+        let restores = brightness.restores
+        oldPress()
+        await settle { !controller.isBusy }
+        XCTAssertEqual(controller.mode, .lidClosed)
+        XCTAssertEqual(brightness.restores, restores)
+        recoveryKeys.pressed?()
+        await settle { controller.mode == .off }
+        XCTAssertEqual(controller.mode, .off)
+    }
+
+    func testFailedEscRegistrationCanRetryWithoutLosingArming() async throws {
+        recoveryKeys.status = .unavailable
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        controller.refreshRecoveryKeys()
+        XCTAssertEqual(recoveryKeys.registrations, 0)
+        XCTAssertEqual(controller.recoveryKeyStatus, .inactive)
+        lidMonitor.change(closed: true)
+        await settle { self.brightness.closed > 0 }
+        XCTAssertEqual(controller.recoveryKeyStatus, .unavailable)
+        XCTAssertNil(recoveryKeys.pressed)
+        recoveryKeys.status = .registered
+        controller.refreshRecoveryKeys()
+        XCTAssertEqual(controller.recoveryKeyStatus, .registered)
+        recoveryKeys.pressed?()
+        await settle { controller.mode == .off }
+        XCTAssertEqual(controller.mode, .off)
+        XCTAssertEqual(controller.recoveryKeyStatus, .inactive)
     }
 
     func testLidOpenRestoresBrightnessBeforeAnInflightRenewalFinishes() async throws {

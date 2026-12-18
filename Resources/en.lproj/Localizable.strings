@@ -196,6 +196,12 @@
 
 "The battery is at %lld%%, at or below the %lld%% limit." = "The battery is at %lld%%, at or below the %lld%% limit.";
 
+"Esc recovery is unavailable. Try again or reopen MacStayAwake." = "Esc recovery is unavailable. Try again or reopen MacStayAwake.";
+
+"Retry Esc recovery" = "Retry Esc recovery";
+
+"The Esc shortcut could not be released. Quit and reopen MacStayAwake." = "The Esc shortcut could not be released. Quit and reopen MacStayAwake.";
+
 "System sleep remains disabled. Closing the lid may not put this Mac to sleep." = "System sleep remains disabled. Closing the lid may not put this Mac to sleep.";
 
 "The system sleep override could not be verified." = "The system sleep override could not be verified.";
