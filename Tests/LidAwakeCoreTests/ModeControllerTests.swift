@@ -315,7 +315,8 @@ final class ModeControllerTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeController(renewalSleep: (() async throws -> Void)? = nil) -> ModeController {
+    private func makeController(renewalSleep: (() async throws -> Void)? = nil,
+                                timerCheckSleep: (() async throws -> Void)? = nil) -> ModeController {
         let time = self.time
         return ModeController(
             displayAssertion: assertion,
@@ -336,7 +337,7 @@ final class ModeControllerTests: XCTestCase {
             readSystemSleepFlag: { self.liveSleepFlag },
             leaseSeconds: 120,
             renewalSleep: renewalSleep ?? { try await Task.sleep(nanoseconds: 3_600_000_000_000) },
-            timerCheckSleep: { try await Task.sleep(nanoseconds: 3_600_000_000_000) },
+            timerCheckSleep: timerCheckSleep ?? { try await Task.sleep(nanoseconds: 3_600_000_000_000) },
             now: { time.now }
         )
     }
@@ -640,6 +641,83 @@ final class ModeControllerTests: XCTestCase {
         XCTAssertTrue(quit, "An advisory read failure must not block a successful cleanup")
         XCTAssertFalse(preferences.helperRecoveryPending)
         XCTAssertNotNil(controller.systemSleepWarning)
+    }
+
+    func testLidOpenRestoresBrightnessBeforeAnInflightRenewalFinishes() async throws {
+        lidMonitor.isClosed = true
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        var resume: CheckedContinuation<Void, Never>?
+        sessions.onRenew = { await withCheckedContinuation { resume = $0 } }
+        let renewing = Task { await controller.renew() }
+        await settle { resume != nil }
+        let restored = brightness.restores
+        lidMonitor.change(closed: false)
+        await settle { self.brightness.restores > restored }
+        XCTAssertGreaterThan(brightness.restores, restored, "Opening the lid must not wait for a power RPC")
+        XCTAssertTrue(controller.isBusy, "Display recovery must not release the power operation's lock")
+        resume?.resume()
+        await renewing.value
+        try await controller.select(.off)
+    }
+
+    func testPeriodicRecoveryHandlesAMissedLidOpenWhilePowerIsBusy() async throws {
+        lidMonitor.isClosed = true
+        var tick: CheckedContinuation<Void, Never>?
+        let controller = makeController(timerCheckSleep: {
+            await withCheckedContinuation { tick = $0 }
+        })
+        try await controller.select(.lidClosed)
+        var resume: CheckedContinuation<Void, Never>?
+        sessions.onRenew = { await withCheckedContinuation { resume = $0 } }
+        let renewing = Task { await controller.renew() }
+        await settle { resume != nil && tick != nil }
+        let restored = brightness.restores
+        liveSleepFlag = .on
+        lidMonitor.isClosed = false // Current state changed without a delivered notification.
+        tick?.resume()
+        tick = nil
+        await settle { self.brightness.restores > restored && tick != nil }
+        XCTAssertGreaterThan(brightness.restores, restored)
+        XCTAssertTrue(controller.isBusy)
+        XCTAssertEqual(controller.systemSleepFlag, .on)
+        resume?.resume()
+        await renewing.value
+        try await controller.select(.off)
+        // Finish the injected sleep so the cancelled timer task can exit.
+        tick?.resume()
+    }
+
+    func testExpiredPeriodicCheckDoesNotDimBeforeReportingTimerStop() async throws {
+        preferences.timerEnabled = true
+        preferences.timerSeconds = 1800
+        var tick: CheckedContinuation<Void, Never>?
+        let controller = makeController(timerCheckSleep: {
+            await withCheckedContinuation { tick = $0 }
+        })
+        try await controller.select(.lidClosed)
+        await settle { tick != nil }
+        time.now += 1800
+        lidMonitor.isClosed = true
+        brightness.closeResult = .unavailable
+        sessions.stopRecord = StopRecord(reason: .timer, time: Date())
+        sessions.renewError = HelperError.helper(.noSession, "No active session.")
+        tick?.resume()
+        tick = nil
+        await settle { controller.mode == .off && tick != nil }
+        XCTAssertEqual(brightness.closed, 0, "An expired session must not apply a new display override")
+        XCTAssertEqual(controller.message, .turnedOff("The timer ran out."))
+        tick?.resume()
+    }
+
+    func testStoppingRestoresBrightnessBeforeRequestingPowerCleanup() async throws {
+        lidMonitor.isClosed = true
+        let controller = makeController()
+        try await controller.select(.lidClosed)
+        let restored = brightness.restores
+        sessions.probeAtEnd = { self.brightness.restores > restored }
+        try await controller.select(.off)
+        XCTAssertEqual(sessions.probedAtEnd, [true], "Power cleanup must not delay restoring the display")
     }
 
     func testDisabledOverridesKeepCoreSessionActiveWithoutBrightnessSupport() async throws {

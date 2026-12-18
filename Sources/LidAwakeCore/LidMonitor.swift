@@ -20,7 +20,10 @@ public final class IOKitLidMonitor: LidMonitoring {
     private var port: IONotificationPortRef?
     private var notification: io_object_t = 0
     private var handler: ((Bool) -> Void)?
-    public private(set) var isClosed: Bool?
+    // Poll the registry as well as receiving notifications: a missed message must not keep
+    // an open display dimmed. Notification history is only used to deduplicate callbacks.
+    public var isClosed: Bool? { SystemLidState.read() }
+    private var lastNotifiedState: Bool?
 
     public init() {}
 
@@ -61,13 +64,13 @@ public final class IOKitLidMonitor: LidMonitoring {
         }
         port = created
         self.handler = handler
-        isClosed = SystemLidState.read()
+        lastNotifiedState = SystemLidState.read()
     }
 
     // The message also fires when only the "lid causes sleep" bit changes.
     private func clamshellChanged(closed newValue: Bool) {
-        guard newValue != isClosed else { return }
-        isClosed = newValue
+        guard newValue != lastNotifiedState else { return }
+        lastNotifiedState = newValue
         handler?(newValue)
     }
 

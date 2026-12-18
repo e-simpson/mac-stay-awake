@@ -121,6 +121,8 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         }
         timerTask = repeating(timerCheckSleep) { controller in
             controller.refreshSystemSleep()
+            // Only restore before the timer's power RPC; never apply overrides to an expired session.
+            if controller.lidMonitor.isClosed == false { _ = controller.brightness.restore() }
             await controller.checkTimer()
             await controller.reconcileBrightness()
         }
@@ -271,6 +273,8 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
         if isQuitting, newMode != .off {
             throw HelperError.notReady("Restoring settings before quitting.")
         }
+        // Display recovery must not wait for logging or a serialized helper request.
+        if newMode != .lidClosed { _ = brightness.restore() }
         if isBusy {
             if newMode == .off {
                 stopRequested = true
@@ -333,12 +337,12 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
                     try syncBrightness(active: true)
                     queueSettingEventRefresh()
                 } catch {
+                    _ = brightness.restore()
                     do {
                         try await endHelperSession()
                     } catch {
                         message = .failed("Power recovery pending: \(error.localizedDescription)")
                     }
-                    _ = brightness.restore()
                     _ = closedLidSettings.update(closed: false, mute: false, keyboard: false)
                     if stopRequested {
                         await leaveCurrentMode()
@@ -512,10 +516,6 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
             throw brightnessError("The lid state could not be read.")
         }
         let closed = lidState == true
-        if !closedLidSettings.update(closed: active && closed, mute: preferences.muteWhenClosed,
-                                     keyboard: preferences.displayOffWhenClosed) {
-            showFailure("A closed-lid audio or keyboard setting could not be applied or restored.")
-        }
         let result: DisplayBrightnessResult
         if displayActive && closed {
             result = brightness.close()
@@ -525,6 +525,10 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
                brightness.sampleWhileOpen() == .unavailable, displayActive {
                 throw brightnessError("Built-in display brightness is unavailable.")
             }
+        }
+        if !closedLidSettings.update(closed: active && closed, mute: preferences.muteWhenClosed,
+                                     keyboard: preferences.displayOffWhenClosed) {
+            showFailure("A closed-lid audio or keyboard setting could not be applied or restored.")
         }
         if !preferences.displayOffWhenClosed, result == .pending || result == .unavailable {
             showFailure("Display brightness recovery is pending until the built-in display is available.")
@@ -560,7 +564,12 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
     }
 
     private func reconcileBrightness() async {
-        guard !isBusy else { return }
+        if isBusy {
+            // A slow power RPC must not hold the screen dark after a known-open lid.
+            // Do not dim or start another helper operation while its owner is suspended.
+            if lidMonitor.isClosed == false { _ = brightness.restore() }
+            return
+        }
         do {
             try syncBrightness(active: mode == .lidClosed && !isPaused)
         } catch {
@@ -705,6 +714,7 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
     }
 
     private func leaveCurrentMode() async {
+        let restored = brightness.restore()
         modeStartedAt = nil
         switch mode {
         case .off:
@@ -722,7 +732,6 @@ public final class ModeController: ObservableObject, ScheduledModeStarting {
             }
             activity.end()
         }
-        let restored = brightness.restore()
         if !closedLidSettings.update(closed: false, mute: false, keyboard: false) {
             showFailure("Closed-lid audio or keyboard recovery is pending.")
         }
